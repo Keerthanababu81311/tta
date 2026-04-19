@@ -1,0 +1,128 @@
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import yfinance as yf
+import streamlit as st
+
+from sklearn.preprocessing import MinMaxScaler
+from tensorflow.keras import Sequential
+from tensorflow.keras.layers import Dense, LSTM, Dropout
+
+st.title('Cryptocurrency Price Predictor (Forecasting LSTM)')
+
+tickers = ('BTC-USD', 'ETH-USD', 'XRP-USD', 'DOGE-USD', 'SOL-USD',
+           'SHIB-USD', 'ADA-USD', 'USDT-USD', 'WRX-USD', 'DOT-USD')
+
+dropdown = st.multiselect('Pick Your Crypto', tickers)
+
+start = st.date_input('Start', value=pd.to_datetime('2018-01-01'))
+end = st.date_input('End', value=pd.to_datetime('today'))
+
+future_days = st.slider("Days to Forecast", 1, 60, 30)
+
+
+def pred(df):
+
+    # =========================
+    # 1. Use ONLY Close price
+    # =========================
+    data = df[['Close']].dropna()
+
+    scaler = MinMaxScaler()
+    scaled_data = scaler.fit_transform(data)
+
+    # =========================
+    # 2. Create training data
+    # =========================
+    X_train, y_train = [], []
+
+    for i in range(60, len(scaled_data)):
+        X_train.append(scaled_data[i-60:i])
+        y_train.append(scaled_data[i])
+
+    X_train, y_train = np.array(X_train), np.array(y_train)
+
+    # =========================
+    # 3. Build LSTM model
+    # =========================
+    model = Sequential()
+    model.add(LSTM(50, return_sequences=True, input_shape=(60, 1)))
+    model.add(Dropout(0.2))
+
+    model.add(LSTM(60, return_sequences=True))
+    model.add(Dropout(0.3))
+
+    model.add(LSTM(80, return_sequences=False))
+    model.add(Dropout(0.4))
+
+    model.add(Dense(1))
+
+    model.compile(optimizer='adam', loss='mean_squared_error')
+
+    model.fit(X_train, y_train, epochs=10, batch_size=32, verbose=0)
+
+    # =========================
+    # 4. Historical prediction
+    # =========================
+    past_60 = scaled_data[-60:]
+    X_test = []
+
+    for i in range(60, len(scaled_data)):
+        X_test.append(scaled_data[i-60:i])
+
+    X_test = np.array(X_test)
+    y_pred = model.predict(X_test)
+
+    # inverse scale
+    y_test_real = scaler.inverse_transform(scaled_data[60:])
+    y_pred_real = scaler.inverse_transform(y_pred)
+
+    # =========================
+    # 5. FUTURE FORECASTING 🔥
+    # =========================
+    last_60 = scaled_data[-60:]
+    current_input = last_60.reshape(1, 60, 1)
+
+    future_predictions = []
+
+    for _ in range(future_days):
+        next_pred = model.predict(current_input, verbose=0)[0]
+        future_predictions.append(next_pred)
+
+        current_input = np.append(current_input[:, 1:, :], [[next_pred]], axis=1)
+
+    future_predictions = scaler.inverse_transform(future_predictions)
+
+    # =========================
+    # 6. Plot results
+    # =========================
+    plt.figure(figsize=(14, 6))
+
+    # historical
+    plt.plot(data.index[60:], y_test_real, label="Actual Price", color="blue")
+    plt.plot(data.index[60:], y_pred_real, label="Predicted (Backtest)", color="orange")
+
+    # future
+    future_index = pd.date_range(start=data.index[-1], periods=future_days+1, freq='D')[1:]
+    plt.plot(future_index, future_predictions, label="Future Forecast", color="green")
+
+    plt.title("Crypto Price Forecast (LSTM)")
+    plt.legend()
+
+    st.pyplot(plt)
+
+
+# =========================
+# 7. Run app
+# =========================
+if len(dropdown) == 1:
+    df = yf.download(dropdown[0], start, end)
+    pred(df)
+
+    st.line_chart(df['Volume'])
+
+elif len(dropdown) > 1:
+    for coin in dropdown:
+        df = yf.download(coin, start, end)
+        st.subheader(coin)
+        st.line_chart(df['Volume'])
